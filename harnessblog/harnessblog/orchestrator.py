@@ -1085,7 +1085,11 @@ class Campaign:
                     raise RuntimeError("Ouroboros applied runtime attestation is missing or invalid") from exc
                 if (
                     health.get("version") != _OUROBOROS_VERSION
-                    or state.get("sha") != _OUROBOROS_SHORT_SHA
+                    # A fresh detached local-dev data root has no persisted
+                    # current_sha yet.  A non-empty runtime value must match,
+                    # while the independently verified source tuple below is
+                    # always authoritative for image provenance.
+                    or str(state.get("sha") or "") not in {"", _OUROBOROS_SHORT_SHA}
                     or source.get("sha") != _OUROBOROS_SHA
                     or source.get("tree") != _OUROBOROS_TREE
                     or source.get("describe") != _OUROBOROS_DESCRIBE

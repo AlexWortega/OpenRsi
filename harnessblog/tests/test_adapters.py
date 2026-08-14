@@ -110,6 +110,7 @@ def test_ouroboros_command_preserves_native_runtime_and_real_exit(model: str):
     assert "scope_reviewer_slots" in command
     assert "ouroboros status --json" in command
     assert ".state.supervisor_ready == true" in command
+    assert ".state.sha == $sha" not in command
     assert "ready_deadline=$(( $(date +%s) + 120 ))" in command
     assert "timeout --kill-after=1s \"${ready_remaining}s\" ouroboros status" in command
     assert "f184c2a8" in command

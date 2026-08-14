@@ -104,7 +104,9 @@ def _write_attestation(run_dir: Path, spec: RunSpec) -> None:
     path.write_text(json.dumps({
         "health": {"version": orchestrator._OUROBOROS_VERSION},
         "state": {
-            "sha": orchestrator._OUROBOROS_SHORT_SHA,
+            # Exact current runtime behavior for a fresh detached local-dev
+            # data root: provenance is attested by the source tuple instead.
+            "sha": "",
             "branch": "HEAD",
             "supervisor_ready": True,
             "workers_total": 1,
@@ -660,6 +662,7 @@ def test_ouroboros_pin_parity_across_build_runtime_and_manifest(tmp_path: Path, 
     dockerfile = (project / "docker" / "ouroboros.Dockerfile").read_text()
     build_script = (project / "scripts" / "build-images.sh").read_text()
     command = adapter_for("ouroboros").command(spec)[-1]
+    assert '--ignore-installed "$(grep \'^pip==\'' in dockerfile
     for value in (
         orchestrator._OUROBOROS_VERSION,
         orchestrator._OUROBOROS_SHA,

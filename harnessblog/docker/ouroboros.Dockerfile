@@ -13,6 +13,7 @@ RUN git clone https://github.com/razzant/ouroboros.git /opt/ouroboros \
     && test "$(cat /opt/ouroboros/VERSION)" = "${VERSION}" \
     && test -z "$(git -C /opt/ouroboros status --porcelain)" \
     && test -n "$(git -C /opt/ouroboros describe --tags --always)" \
+    && python3 -m pip install --no-cache-dir --ignore-installed "$(grep '^pip==' /opt/ouroboros/requirements-runtime.lock)" \
     && grep -v '^pip==' /opt/ouroboros/requirements-runtime.lock > /tmp/ouroboros-requirements.lock \
     && python3 -m pip install --no-cache-dir -r /tmp/ouroboros-requirements.lock \
     && python3 -m pip install --no-cache-dir --editable /opt/ouroboros --no-deps \

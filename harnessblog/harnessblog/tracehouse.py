@@ -68,7 +68,7 @@ class TraceSink:
         if not output_dir.exists():
             return
         for path in output_dir.iterdir():
-            if not path.is_file() or path.stat().st_size > 25 * 1024 * 1024:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 25 * 1024 * 1024:
                 continue
             try:
                 if self._run and path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:

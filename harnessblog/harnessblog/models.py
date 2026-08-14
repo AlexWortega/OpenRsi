@@ -21,6 +21,7 @@ class RunSpec:
     prompt_hash: str
     timeout_seconds: int = 3600
     budget_usd: float = 4.5
+    gpu: str = "0"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -50,7 +51,7 @@ class RunResult:
     score: float = 0.0
     passed: bool = False
     hard_gates: dict[str, bool] = field(default_factory=dict)
-    usage: dict[str, float] = field(default_factory=dict)
+    usage: dict[str, Any] = field(default_factory=dict)
     metrics: dict[str, float | str | bool] = field(default_factory=dict)
     artifacts: dict[str, str] = field(default_factory=dict)
     error: str | None = None
@@ -72,4 +73,3 @@ class Paths:
 
     def run(self, campaign_id: str, run_id: str) -> Path:
         return self.campaign(campaign_id) / "runs" / run_id
-

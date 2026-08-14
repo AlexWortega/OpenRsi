@@ -43,6 +43,44 @@ class OuroborosAdapter(JsonAdapter):
         "GIGACHAT_CREDENTIALS",
         "MINIMAX_API_KEY",
     )
+    _DISABLED_TOOLS = (
+        "delegate_start",
+        "delegate_wait",
+        "delegate_cancel",
+        "delegate_answer",
+        "claude_code_edit",
+        "schedule_subagent",
+        "plan_task",
+        "switch_model",
+        "toggle_evolution",
+        "toggle_consciousness",
+        "web_search",
+        "vlm_query",
+        "analyze_screenshot",
+    )
+
+    @staticmethod
+    def _provider_routing(model: str) -> dict[str, Any]:
+        """Pin each benchmark arm to its first-party OpenRouter provider.
+
+        This keeps the requested model unchanged while avoiding endpoint drift
+        between third-party implementations.  ``only`` survives Ouroboros'
+        same-model transient retry path, so a retry cannot silently leave the
+        declared provider cohort.
+        """
+        providers = {
+            "openai/gpt-5.6-sol": "openai",
+            "moonshotai/kimi-k3": "moonshotai",
+        }
+        try:
+            provider = providers[model]
+        except KeyError as exc:
+            raise ValueError(f"no benchmark provider pin is declared for {model!r}") from exc
+        return {
+            "allow_fallbacks": False,
+            "only": [provider],
+            "require_parameters": True,
+        }
 
     @staticmethod
     def settings_path(run_dir: Path) -> Path:
@@ -51,6 +89,10 @@ class OuroborosAdapter(JsonAdapter):
     def effective_prompt(self, prompt: str) -> str:
         """Return the exact text delivered to the benchmark task."""
         return f"{self._OPERATIONAL_REQUIREMENT}\n\n{prompt}"
+
+    def disabled_tools(self) -> list[str]:
+        """Return the exact per-task tool restriction carried into Ouroboros."""
+        return list(self._DISABLED_TOOLS)
 
     def resolved_contract(self, spec: RunSpec) -> dict[str, Any]:
         """Non-secret contract that the exact in-container runtime must resolve."""
@@ -96,6 +138,8 @@ class OuroborosAdapter(JsonAdapter):
             },
             "review_session_route": "off",
             "subagent_harness": "off",
+            "provider_routing": self._provider_routing(model),
+            "websearch_backend": "ddgs",
             "hosted_credentials_present": [],
             "reviewer_config_source": "structured",
         }
@@ -211,6 +255,8 @@ resolved = {{
     }},
     "review_session_route": str(os.environ.get("OUROBOROS_REVIEW_SESSION_ROUTE") or ""),
     "subagent_harness": str(os.environ.get("OUROBOROS_SUBAGENT_HARNESS") or ""),
+    "provider_routing": json.loads(str(os.environ.get("OUROBOROS_OR_PROVIDER") or "{{}}")),
+    "websearch_backend": str(os.environ.get("OUROBOROS_WEBSEARCH_BACKEND") or ""),
     "hosted_credentials_present": [key for key in hosted_keys if str(os.environ.get(key) or "").strip()],
     "reviewer_config_source": str(reviewer_config.source),
 }}
@@ -238,6 +284,7 @@ Path("/home/agent/ouroboros-resolved-config.json").write_text(
         if not key:
             raise ValueError("a non-empty direct OpenRouter key is required")
         model = spec.model
+        provider_routing = self._provider_routing(model)
         reviewer_slots = json.dumps(
             {
                 "triad": [
@@ -315,8 +362,12 @@ Path("/home/agent/ouroboros-resolved-config.json").write_text(
             "OUROBOROS_EVOLUTION_PERSISTENT_OBJECTIVE": "",
             "OUROBOROS_MAIN_WEB_SEARCH": "off",
             "OUROBOROS_GENERATIVE_PROBE": "0",
-            "OUROBOROS_OR_PROVIDER": "repro",
-            "OUROBOROS_WEBSEARCH_BACKEND": "openrouter",
+            "OUROBOROS_OR_PROVIDER": json.dumps(
+                provider_routing,
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+            "OUROBOROS_WEBSEARCH_BACKEND": "ddgs",
             "TOTAL_BUDGET": spec.budget_usd,
             "OUROBOROS_PER_TASK_COST_USD": spec.budget_usd,
         }
@@ -334,6 +385,12 @@ Path("/home/agent/ouroboros-resolved-config.json").write_text(
                 raise ValueError(f"{key} must contain only the arm model")
         if str(settings.get("OUROBOROS_MODEL_FALLBACKS") or "").strip() != expected_model:
             raise ValueError("fallback chain must collapse to the active arm model")
+        try:
+            provider_routing = json.loads(str(settings.get("OUROBOROS_OR_PROVIDER") or ""))
+        except json.JSONDecodeError as exc:
+            raise ValueError("OUROBOROS_OR_PROVIDER must be canonical JSON") from exc
+        if provider_routing != self._provider_routing(expected_model):
+            raise ValueError("OpenRouter provider routing must pin the arm's first-party provider")
         try:
             reviewer_slots = json.loads(str(settings.get("OUROBOROS_REVIEWER_SLOTS") or ""))
         except json.JSONDecodeError as exc:
@@ -401,6 +458,7 @@ Path("/home/agent/ouroboros-resolved-config.json").write_text(
 
     def command(self, spec: RunSpec, prompt_path: str = "/run/prompt.md") -> list[str]:
         resolved_script = shlex.quote(self._resolved_attestation_script(spec))
+        disabled_tools = shlex.quote(",".join(self.disabled_tools()))
         return ["sh", "-lc", (
             "git init -q /workspace && git -C /workspace config user.email benchmark@local "
             "&& git -C /workspace config user.name benchmark "
@@ -442,7 +500,7 @@ Path("/home/agent/ouroboros-resolved-config.json").write_text(
             "'{health:{version:.health.version},state:{sha:.state.sha,branch:.state.branch,supervisor_ready:.state.supervisor_ready,workers_total:.state.workers_total,workers_alive:.state.workers_alive},source:{sha:$sha,tree:$tree,describe:$describe},resolved:$resolved[0]}' "
             "\"$status_file\" > /home/agent/ouroboros-applied-attestation.json; "
             f"ouroboros run --jsonl --timeout 3450 --workspace /workspace "
-            "--memory-mode empty --disable-tools delegate_start,delegate_wait,delegate_cancel,delegate_answer,claude_code_edit,schedule_subagent,plan_task,switch_model,toggle_evolution,toggle_consciousness "
+            f"--memory-mode empty --disable-tools {disabled_tools} "
             "--task-metadata-json '{\"budget_profile\":{\"improvement_policy\":\"fixed\",\"cost_hard_stop_pct\":0,\"max_improvement_passes\":1}}' "
             "--result-json-out /home/agent/ouroboros-task-result.json "
             "--prompt-file /home/agent/ouroboros-prompt.md; run_rc=$?; "

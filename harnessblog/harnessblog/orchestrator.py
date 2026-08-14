@@ -55,6 +55,19 @@ def _finite_nonnegative(value: Any) -> float | None:
     return parsed if math.isfinite(parsed) and parsed >= 0 else None
 
 
+def _conservative_exposure(floor_usd: float, *known_values: Any) -> float:
+    """Return a finite budget exposure that never hides a larger known cost."""
+    floor = _finite_nonnegative(floor_usd)
+    if floor is None:
+        raise RuntimeError("budget exposure floor is invalid")
+    values = [floor]
+    for value in known_values:
+        parsed = _finite_nonnegative(value)
+        if parsed is not None:
+            values.append(parsed)
+    return max(values)
+
+
 def _nonnegative_int(value: Any) -> int:
     if isinstance(value, bool):
         return 0
@@ -363,10 +376,15 @@ def _direct_model_audit(run_dir: Path, expected_model: str) -> dict[str, Any]:
             settled_completion_tokens += completion_tokens
         categories.add(str(row.get("category") or ""))
         sources.add(str(row.get("source") or ""))
-    if any(state not in {"settled", "released"} for state in states.values()):
-        raise RuntimeError("usage ledger contains a non-final or unresolved attempt")
-    if any(states.get(attempt_id) != "settled" for attempt_id in dispatched):
-        raise RuntimeError("a dispatched model attempt did not settle")
+    # ``unresolved`` is an immutable terminal state in Ouroboros' physical
+    # ledger.  It means the provider failed without authoritative token/cost
+    # usage, not that the model route is unknown.  Keep it as conservative
+    # accounting exposure while still auditing and independently grading a
+    # deliverable produced by the many settled same-arm calls.
+    if any(state not in {"settled", "unresolved", "released"} for state in states.values()):
+        raise RuntimeError("usage ledger contains a non-terminal attempt")
+    if any(states.get(attempt_id) not in {"settled", "unresolved"} for attempt_id in dispatched):
+        raise RuntimeError("a dispatched model attempt did not reach a terminal state")
     if settled_prompt_tokens <= 0:
         raise RuntimeError("usage ledger contains no settled prompt-token traffic")
 
@@ -402,6 +420,7 @@ def _direct_model_audit(run_dir: Path, expected_model: str) -> dict[str, Any]:
         "ledger_sha256": ledger_sha256,
         "physical_attempts": len(states),
         "settled_attempts": sum(state == "settled" for state in states.values()),
+        "unresolved_attempts": sum(state == "unresolved" for state in states.values()),
         "released_attempts": sum(state == "released" for state in states.values()),
         "settled_prompt_tokens": settled_prompt_tokens,
         "settled_completion_tokens": settled_completion_tokens,
@@ -549,7 +568,7 @@ def _direct_task_usage(run_dir: Path, run_cap_usd: float) -> dict[str, Any]:
         return {
             "cost_usd": 0.0,
             "root_cost_usd": 0.0,
-            "budget_exposure_usd": run_cap_usd,
+            "budget_exposure_usd": _conservative_exposure(run_cap_usd),
             "prompt_tokens": 0,
             "completion_tokens": 0,
             "cost_final": False,
@@ -600,6 +619,14 @@ def _direct_task_usage(run_dir: Path, run_cap_usd: float) -> dict[str, Any]:
         review = dict(outcome_axes["review"])
     execution = outcome_axes.get("execution") if isinstance(outcome_axes.get("execution"), dict) else {}
     objective = outcome_axes.get("objective") if isinstance(outcome_axes.get("objective"), dict) else {}
+    task_contract = payload.get("task_contract") if isinstance(payload.get("task_contract"), dict) else {}
+    raw_disabled_tools = task_contract.get("disabled_tools")
+    task_disabled_tools = (
+        list(raw_disabled_tools)
+        if isinstance(raw_disabled_tools, list)
+        and all(isinstance(name, str) and name for name in raw_disabled_tools)
+        else None
+    )
     task_fields = {
         "task_result_status": str(payload.get("status") or ""),
         "task_reason_code": str(payload.get("reason_code") or ""),
@@ -610,6 +637,7 @@ def _direct_task_usage(run_dir: Path, run_cap_usd: float) -> dict[str, Any]:
         "task_review": review,
         "task_outcome_axes": outcome_axes,
         "task_cost_accounting_status": str(payload.get("cost_accounting_status") or ""),
+        "task_disabled_tools": task_disabled_tools,
     }
     breakdown = payload.get("cost_breakdown")
     if not isinstance(breakdown, dict):
@@ -625,7 +653,7 @@ def _direct_task_usage(run_dir: Path, run_cap_usd: float) -> dict[str, Any]:
         return {
             "cost_usd": 0.0,
             "root_cost_usd": root_cost or 0.0,
-            "budget_exposure_usd": run_cap_usd,
+            "budget_exposure_usd": _conservative_exposure(run_cap_usd, root_cost),
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "cost_final": False,
@@ -649,7 +677,9 @@ def _direct_task_usage(run_dir: Path, run_cap_usd: float) -> dict[str, Any]:
         return {
             "cost_usd": accounted or 0.0,
             "root_cost_usd": root_cost or 0.0,
-            "budget_exposure_usd": run_cap_usd,
+            "budget_exposure_usd": _conservative_exposure(
+                run_cap_usd, accounted, root_cost
+            ),
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "cost_final": False,
@@ -660,7 +690,9 @@ def _direct_task_usage(run_dir: Path, run_cap_usd: float) -> dict[str, Any]:
         return {
             "cost_usd": accounted,
             "root_cost_usd": root_cost,
-            "budget_exposure_usd": run_cap_usd,
+            "budget_exposure_usd": _conservative_exposure(
+                run_cap_usd, accounted, root_cost
+            ),
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "cost_final": False,
@@ -693,7 +725,9 @@ def _direct_task_usage(run_dir: Path, run_cap_usd: float) -> dict[str, Any]:
             return {
                 "cost_usd": max(accounted, durable_accounted or 0.0),
                 "root_cost_usd": root_cost,
-                "budget_exposure_usd": run_cap_usd,
+                "budget_exposure_usd": _conservative_exposure(
+                    run_cap_usd, accounted, durable_accounted, root_cost
+                ),
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,
                 "cost_final": False,
@@ -704,7 +738,9 @@ def _direct_task_usage(run_dir: Path, run_cap_usd: float) -> dict[str, Any]:
             return {
                 "cost_usd": max(accounted, durable_accounted),
                 "root_cost_usd": root_cost,
-                "budget_exposure_usd": run_cap_usd,
+                "budget_exposure_usd": _conservative_exposure(
+                    run_cap_usd, accounted, durable_accounted, root_cost
+                ),
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,
                 "cost_final": False,
@@ -725,7 +761,11 @@ def _direct_task_usage(run_dir: Path, run_cap_usd: float) -> dict[str, Any]:
     return {
         "cost_usd": accounted,
         "root_cost_usd": root_cost,
-        "budget_exposure_usd": accounted if final else run_cap_usd,
+        "budget_exposure_usd": (
+            accounted
+            if final
+            else _conservative_exposure(run_cap_usd, accounted, root_cost)
+        ),
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "cost_final": final,
@@ -762,7 +802,11 @@ class Campaign:
         self.state = self._load_state()
         self._pending_sinks: dict[str, TraceSink] = {}
         spent = sum(
-            float(v.get("usage", {}).get("budget_exposure_usd", v.get("usage", {}).get("cost_usd", 0)))
+            _conservative_exposure(
+                0.0,
+                v.get("usage", {}).get("budget_exposure_usd"),
+                v.get("usage", {}).get("cost_usd"),
+            )
             for v in self.state["results"].values()
         )
         self.ledger = BudgetLedger(config.budget_usd, config.reserve_usd, spent)
@@ -1064,6 +1108,7 @@ class Campaign:
                             attempt_exposure = max(
                                 spec.budget_usd,
                                 prior_exposure if prior_exposure is not None else 0.0,
+                                _finite_nonnegative(result.usage.get("cost_usd")) or 0.0,
                             )
                             result.usage["budget_exposure_usd"] = attempt_exposure
                             result.usage["cost_final"] = False
@@ -1088,17 +1133,39 @@ class Campaign:
                 task_infra_failed = False
                 if direct_ouro and not self.dry_run:
                     result.metrics["attempt_consumed"] = True
-                    exposure = float(result.usage.get("budget_exposure_usd", spec.budget_usd))
+                    exposure = _conservative_exposure(
+                        0.0,
+                        result.usage.get("budget_exposure_usd"),
+                        result.usage.get("cost_usd"),
+                    )
+                    result.usage["budget_exposure_usd"] = exposure
                     if exposure > spec.budget_usd + 1e-9:
                         result.status = "failed"
                         result.passed = False
                         accounting_failed = True
                         _append_error(result, f"Ouroboros ledger exposure ${exposure:.6f} exceeded ${spec.budget_usd:.2f}")
                     if not result.usage.get("cost_final"):
-                        result.status = "failed"
-                        result.passed = False
-                        accounting_failed = True
-                        _append_error(result, "Ouroboros cost accounting did not reach a final state")
+                        # Unknown provider usage is charged at the full cell cap
+                        # by _direct_task_usage.  That is safe for the campaign
+                        # ceiling and should not erase an independently verified
+                        # capability score.  Exact cost remains explicitly
+                        # non-final in the result.
+                        if exposure + 1e-9 < spec.budget_usd:
+                            exposure = _conservative_exposure(
+                                spec.budget_usd,
+                                exposure,
+                                result.usage.get("cost_usd"),
+                            )
+                            result.usage["budget_exposure_usd"] = exposure
+                            result.status = "failed"
+                            result.passed = False
+                            accounting_failed = True
+                            _append_error(
+                                result,
+                                "non-final Ouroboros accounting was not reserved at the full cell cap",
+                            )
+                        result.metrics["cost_accounting_conservative"] = True
+                        result.metrics["cost_accounting_exposure_usd"] = exposure
                     if int(result.usage.get("prompt_tokens") or 0) <= 0:
                         result.status = "failed"
                         result.passed = False
@@ -1123,7 +1190,11 @@ class Campaign:
                         result.passed = False
                         _append_error(result, "evaluator returned failed status; campaign stopped")
                 self.state["results"][spec.run_id] = result.to_dict()
-                charge = float(result.usage.get("budget_exposure_usd", result.usage.get("cost_usd", 0)))
+                charge = _conservative_exposure(
+                    0.0,
+                    result.usage.get("budget_exposure_usd"),
+                    result.usage.get("cost_usd"),
+                )
                 try:
                     self.ledger.charge(charge)
                 except BudgetExhausted:
@@ -1298,6 +1369,10 @@ class Campaign:
             )
             if is_ouro:
                 direct_usage = _direct_task_usage(run_dir, spec.budget_usd)
+                if direct_usage.get("task_disabled_tools") != adapter.disabled_tools():
+                    raise RuntimeError(
+                        "Ouroboros task result does not attest the exact disabled-tools contract"
+                    )
                 result.usage.update(direct_usage)
                 result.metrics.update({
                     "ouroboros_task_status": str(direct_usage.get("task_result_status") or ""),
@@ -1311,6 +1386,9 @@ class Campaign:
                     ),
                     "model_audit_settled_prompt_tokens": _nonnegative_int(
                         model_audit.get("settled_prompt_tokens")
+                    ),
+                    "model_audit_unresolved_attempts": _nonnegative_int(
+                        model_audit.get("unresolved_attempts")
                     ),
                     "upstream_served_model_verified": bool(
                         model_audit.get("upstream_served_model_verified")

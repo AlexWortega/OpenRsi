@@ -30,7 +30,7 @@ def _spec(run_id: str = "three-body--ouroboros--gpt-5.6-sol--r1") -> RunSpec:
         image="harnessblog/ouroboros:6.101.1",
         prompt_hash="abc",
         timeout_seconds=orchestrator._CORRECTED_AGENT_TIMEOUT_SECONDS,
-        budget_usd=4.5,
+        budget_usd=orchestrator._CORRECTED_PER_RUN_BUDGET_USD,
         gpu="3",
     )
 
@@ -89,6 +89,9 @@ def _write_task_result(run_dir: Path, *, final: bool = True) -> None:
             "review": {"status": "advisory_pass", "run_count": 1},
         },
         "review_status": {"status": "advisory_pass", "run_count": 1},
+        "task_contract": {
+            "disabled_tools": adapter_for("ouroboros").disabled_tools(),  # type: ignore[attr-defined]
+        },
         "cost_accounting_status": "final" if final else "partial",
         "cost_breakdown": {
             "accounted_upper_bound_usd": 1.25,
@@ -171,6 +174,7 @@ def test_direct_task_usage_reads_exact_top_level_contract(tmp_path: Path):
     assert usage["task_reason_code"] == "completed"
     assert usage["task_review_status"] == "advisory_pass"
     assert usage["task_review_run_count"] == 1
+    assert usage["task_disabled_tools"] == adapter_for("ouroboros").disabled_tools()  # type: ignore[attr-defined]
 
     _write_task_result(tmp_path, final=False)
     non_final = _direct_task_usage(tmp_path, 4.5)
@@ -179,6 +183,15 @@ def test_direct_task_usage_reads_exact_top_level_contract(tmp_path: Path):
     assert non_final["cost_final"] is False
     assert non_final["cost_accounting_status"] == "non_final_or_unknown"
 
+    payload = json.loads((tmp_path / "home" / "ouroboros-task-result.json").read_text())
+    payload["cost_breakdown"]["accounted_upper_bound_usd"] = 6.25
+    (tmp_path / "home" / "ouroboros-task-result.json").write_text(json.dumps(payload))
+    over_cap = _direct_task_usage(tmp_path, 4.5)
+    assert over_cap["cost_usd"] == 6.25
+    assert over_cap["budget_exposure_usd"] == 6.25
+    assert over_cap["cost_final"] is False
+
+    _write_task_result(tmp_path, final=False)
     payload = json.loads((tmp_path / "home" / "ouroboros-task-result.json").read_text())
     payload.pop("cost_breakdown")
     (tmp_path / "home" / "ouroboros-task-result.json").write_text(json.dumps(payload))
@@ -352,16 +365,26 @@ def test_direct_model_audit_uses_physical_ledger_and_rejects_cross_arm(tmp_path:
         _direct_model_audit(tmp_path, expected)
 
 
-def test_direct_model_audit_rejects_unresolved_and_unknown_event_attempt(tmp_path: Path):
+def test_direct_model_audit_records_terminal_unresolved_and_rejects_unknown_event_attempt(tmp_path: Path):
     expected = "openai/gpt-5.6-sol"
     _write_model_audit_inputs(tmp_path, expected)
     data = tmp_path / "home" / "Ouroboros" / "data"
     ledger = data / "state" / "usage_attempts.jsonl"
     rows = [json.loads(line) for line in ledger.read_text().splitlines()]
-    rows[-1]["state"] = "unresolved"
+    unresolved = {
+        **rows[0],
+        "attempt_id": "attempt-2",
+        "source": "agent.task",
+    }
+    rows.extend([
+        {**unresolved, "seq": 4, "state": "reserved"},
+        {**unresolved, "seq": 5, "state": "dispatched"},
+        {**unresolved, "seq": 6, "state": "unresolved"},
+    ])
     ledger.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
-    with pytest.raises(RuntimeError, match="unresolved"):
-        _direct_model_audit(tmp_path, expected)
+    audit = _direct_model_audit(tmp_path, expected)
+    assert audit["settled_attempts"] == 1
+    assert audit["unresolved_attempts"] == 1
 
     _write_model_audit_inputs(tmp_path, expected)
     events = data / "logs" / "events.jsonl"
@@ -370,6 +393,152 @@ def test_direct_model_audit_rejects_unresolved_and_unknown_event_attempt(tmp_pat
     events.write_text(json.dumps(event) + "\n", encoding="utf-8")
     with pytest.raises(RuntimeError, match="unknown physical attempt"):
         _direct_model_audit(tmp_path, expected)
+
+
+def test_nonfinal_usage_keeps_independent_score_and_charges_full_cap(
+    tmp_path: Path, monkeypatch
+):
+    root = _root(tmp_path)
+    spec = _spec()
+    campaign = _campaign(root)
+    monkeypatch.setattr(orchestrator, "build_specs", lambda *args: [spec])
+    monkeypatch.setattr(orchestrator, "_resolve_image_digest", lambda image: "sha256:image")
+    monkeypatch.setattr(
+        orchestrator,
+        "openrouter_account_snapshot",
+        lambda key: {
+            "effective_remaining_usd": 100.0,
+            "key_usage_usd": 1.0,
+            "account_total_usage_usd": 2.0,
+        },
+    )
+    monkeypatch.setattr(
+        orchestrator,
+        "gpu_admission_snapshot",
+        lambda selector: {"gpu_uuid": "GPU-free", "compute_processes": [], "allowed": True},
+    )
+    monkeypatch.setattr(
+        Campaign,
+        "_run_one",
+        lambda self, item, *, direct_key: RunResult(
+            item.run_id,
+            "finished",
+            0,
+            score=100,
+            passed=True,
+            usage={
+                "cost_usd": 1.25,
+                "budget_exposure_usd": item.budget_usd,
+                "prompt_tokens": 123,
+                "completion_tokens": 45,
+                "cost_final": False,
+                "cost_accounting_status": "non_final_or_unknown",
+                "task_result_status": "completed",
+                "task_execution_status": "ok",
+            },
+            hard_gates={
+                "numerical": True,
+                "cuda": True,
+                "reproducibility": True,
+                "artifacts": True,
+            },
+        ),
+    )
+    monkeypatch.setenv("DOCKER_HOST", orchestrator._CORRECTED_DOCKER_HOST)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-unit-test-secret")
+    monkeypatch.delenv("OPENROUTER_PROXY_URL", raising=False)
+    monkeypatch.delenv("RUN_PROXY_TOKEN", raising=False)
+
+    state = campaign.run(max_new_runs=1)
+    result = state["results"][spec.run_id]
+    assert result["status"] == "finished"
+    assert result["passed"] is True
+    assert result["score"] == 100
+    assert result["metrics"]["cost_accounting_conservative"] is True
+    assert result["usage"]["budget_exposure_usd"] == spec.budget_usd
+    reservation = json.loads(campaign.reservations_file.read_text())
+    assert reservation["settled_exposure_usd"] == spec.budget_usd
+
+
+def test_low_nonfinal_exposure_is_raised_to_full_cap_across_resume(
+    tmp_path: Path, monkeypatch
+):
+    root = _root(tmp_path)
+    spec = _spec()
+    campaign = _campaign(root)
+    monkeypatch.setattr(orchestrator, "build_specs", lambda *args: [spec])
+    monkeypatch.setattr(orchestrator, "_resolve_image_digest", lambda image: "sha256:image")
+    monkeypatch.setattr(
+        orchestrator,
+        "openrouter_account_snapshot",
+        lambda key: {
+            "effective_remaining_usd": 100.0,
+            "key_usage_usd": 1.0,
+            "account_total_usage_usd": 2.0,
+        },
+    )
+    monkeypatch.setattr(
+        orchestrator,
+        "gpu_admission_snapshot",
+        lambda selector: {"gpu_uuid": "GPU-free", "compute_processes": [], "allowed": True},
+    )
+    monkeypatch.setattr(
+        Campaign,
+        "_run_one",
+        lambda self, item, *, direct_key: RunResult(
+            item.run_id,
+            "finished",
+            0,
+            score=100,
+            passed=True,
+            usage={
+                "cost_usd": 1.25,
+                "budget_exposure_usd": 1.25,
+                "prompt_tokens": 123,
+                "completion_tokens": 45,
+                "cost_final": False,
+                "task_result_status": "completed",
+                "task_execution_status": "ok",
+            },
+        ),
+    )
+    monkeypatch.setenv("DOCKER_HOST", orchestrator._CORRECTED_DOCKER_HOST)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-unit-test-secret")
+    monkeypatch.delenv("OPENROUTER_PROXY_URL", raising=False)
+    monkeypatch.delenv("RUN_PROXY_TOKEN", raising=False)
+
+    with pytest.raises(RuntimeError, match="non-final; full cell cap charged once"):
+        campaign.run(max_new_runs=1)
+    saved = json.loads(campaign.state_file.read_text())
+    result = saved["results"][spec.run_id]
+    assert result["status"] == "failed"
+    assert result["usage"]["budget_exposure_usd"] == spec.budget_usd
+    reservation = json.loads(campaign.reservations_file.read_text())
+    assert reservation["settled_exposure_usd"] == spec.budget_usd
+
+    resumed = _campaign(root)
+    assert resumed.ledger.spent == spec.budget_usd
+
+
+def test_resume_budget_reader_never_hides_known_cost_above_saved_exposure(tmp_path: Path):
+    root = _root(tmp_path)
+    first = _campaign(root)
+    first.state_file.write_text(json.dumps({
+        "campaign_id": first.config.campaign_id,
+        "created_at": "2026-08-14T00:00:00+00:00",
+        "results": {
+            "infra-cell": {
+                "usage": {
+                    "budget_exposure_usd": 4.5,
+                    "cost_usd": 6.25,
+                    "cost_final": False,
+                }
+            }
+        },
+    }), encoding="utf-8")
+
+    resumed = _campaign(root)
+    assert resumed.ledger.spent == 6.25
 
 
 def test_direct_model_audit_rejects_truncated_or_symlinked_ledger(tmp_path: Path):
@@ -484,6 +653,7 @@ def test_run_one_passes_workspace_receipts_and_scrubs_key(tmp_path: Path, monkey
     assert result.metrics["ouroboros_task_status"] == "completed"
     assert result.metrics["ouroboros_reason_code"] == "completed"
     assert result.metrics["ouroboros_review_status"] == "advisory_pass"
+    assert result.metrics["model_audit_unresolved_attempts"] == 0
     assert (run_dir / "source_prompt.md").read_text() == "build it"
     effective_prompt = (run_dir / "prompt.md").read_text()
     assert effective_prompt.endswith("\n\nbuild it")
@@ -647,7 +817,7 @@ def test_direct_campaign_bypasses_proxy_and_settles_reservation(tmp_path: Path, 
         assert direct_key == "sk-or-v1-unit-test-secret"
         reservation = json.loads(self.reservations_file.read_text())
         assert reservation["current_run_id"] == item.run_id
-        assert reservation["reserved_usd"] == 4.5
+        assert reservation["reserved_usd"] == spec.budget_usd
         self._pending_sinks[item.run_id] = RecordingSink()
         return RunResult(
             item.run_id,
@@ -728,8 +898,8 @@ def test_attempt_exception_is_reserved_and_resume_never_retries(tmp_path: Path, 
     assert reservation["unresolved_usd"] == 0.0
     assert reservation["current_run_id"] == ""
     saved = json.loads(campaign.state_file.read_text())
-    assert saved["results"][spec.run_id]["usage"]["budget_exposure_usd"] == 4.5
-    assert reservation["settled_exposure_usd"] == 4.5
+    assert saved["results"][spec.run_id]["usage"]["budget_exposure_usd"] == spec.budget_usd
+    assert reservation["settled_exposure_usd"] == spec.budget_usd
 
     monkeypatch.setattr(
         Campaign,
@@ -1168,7 +1338,7 @@ def test_post_run_account_failure_preserves_typed_task_result_and_charges_cap(
             "finished",
             0,
             usage={
-                "cost_usd": 0.5,
+                "cost_usd": 6.25,
                 "budget_exposure_usd": 0.5,
                 "prompt_tokens": 10,
                 "completion_tokens": 2,
@@ -1190,10 +1360,10 @@ def test_post_run_account_failure_preserves_typed_task_result_and_charges_cap(
     usage = saved["results"][spec.run_id]["usage"]
     assert usage["task_result_status"] == "completed"
     assert usage["task_review_status"] == "advisory_pass"
-    assert usage["budget_exposure_usd"] == 4.5
+    assert usage["budget_exposure_usd"] == spec.budget_usd
     assert usage["cost_accounting_status"] == "post_run_reconciliation_exception"
     reservation = json.loads(campaign.reservations_file.read_text())
-    assert reservation["settled_exposure_usd"] == 4.5
+    assert reservation["settled_exposure_usd"] == spec.budget_usd
     assert reservation["unresolved_usd"] == 0.0
 
 

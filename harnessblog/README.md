@@ -19,11 +19,17 @@ the published RTX A6000 results.
 
 Each cell pins main, heavy, light, vision, consciousness, deep-review,
 web-search, task-acceptance, triad, scope-review, and native child routes to the
-arm model. Cross-model fallback, hosted delegate routes,
-Claude/Cursor/Claudexor credentials, and model switching are absent. The task
+arm model. OpenRouter routing is additionally restricted to the model owner's
+first-party provider (`openai` or `moonshotai`), so endpoint retries cannot
+silently move the cell onto a third-party implementation. Cross-model fallback,
+hosted delegate routes, Claude/Cursor/Claudexor credentials, and model switching
+are absent. The task
 review mode is `auto`, enforcement is `advisory`, the reviewer panel has one
 same-arm `api_chat` slot, context is `max`, runtime is `advanced`, and safety
-LLM calls are off. The benchmark is strict single-root: subagent depth is zero,
+LLM calls are off. Tools with per-call model overrides (`web_search`,
+`vlm_query`, and `analyze_screenshot`) are disabled for these offline tasks;
+the inert web-search backend is additionally pinned to pure-retrieval DDGS.
+The benchmark is strict single-root: subagent depth is zero,
 and both `schedule_subagent` and the optional pre-implementation `plan_task`
 tool are disabled. The cross-task worker pool remains 10 and per-model call
 concurrency remains 3. Post-delivery task acceptance remains enabled.
@@ -50,6 +56,12 @@ grids, numerical thresholds, two-run determinism, media signatures, and both
 CUDA receipts. Agent-reported parity, determinism, ensemble size, or device
 names never own a hard gate. Agent exit status and Ouroboros task/review outcome
 are retained separately from the independent score.
+
+An OpenRouter request whose usage cannot be authoritatively settled remains
+marked non-final. It does not suppress independent evaluation: the campaign
+charges the full USD 50 cell cap as conservative exposure and reports exact
+cost as unknown. A task-level provider failure is still classified as
+infrastructure failure and stops the next dispatch.
 
 ## Rootless setup and free canaries
 

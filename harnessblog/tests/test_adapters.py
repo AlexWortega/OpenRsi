@@ -38,12 +38,20 @@ def _ouro_spec(model: str) -> RunSpec:
         seed=20260812,
         image="harnessblog/ouroboros:6.101.1",
         prompt_hash="abc",
-        budget_usd=4.5,
+        budget_usd=50.0,
     )
 
 
-@pytest.mark.parametrize("model", ["openai/gpt-5.6-sol", "moonshotai/kimi-k3"])
-def test_ouroboros_settings_are_direct_single_model_and_private(tmp_path: Path, model: str):
+@pytest.mark.parametrize(
+    ("model", "provider"),
+    [
+        ("openai/gpt-5.6-sol", "openai"),
+        ("moonshotai/kimi-k3", "moonshotai"),
+    ],
+)
+def test_ouroboros_settings_are_direct_single_model_and_private(
+    tmp_path: Path, model: str, provider: str
+):
     adapter = adapter_for("ouroboros")
     spec = _ouro_spec(model)
     settings_path = adapter.prepare_run(spec, tmp_path, "sk-or-v1-test-secret")  # type: ignore[attr-defined]
@@ -61,8 +69,12 @@ def test_ouroboros_settings_are_direct_single_model_and_private(tmp_path: Path, 
     assert settings["CLAUDE_CODE_MODEL"] == ""
     assert settings["CLAUDE_AGENT_SDK_MODEL"] == ""
     assert settings["MINIMAX_API_KEY"] == ""
-    assert settings["OUROBOROS_OR_PROVIDER"] == "repro"
-    assert settings["OUROBOROS_WEBSEARCH_BACKEND"] == "openrouter"
+    assert json.loads(settings["OUROBOROS_OR_PROVIDER"]) == {
+        "allow_fallbacks": False,
+        "only": [provider],
+        "require_parameters": True,
+    }
+    assert settings["OUROBOROS_WEBSEARCH_BACKEND"] == "ddgs"
     slots = json.loads(settings["OUROBOROS_REVIEWER_SLOTS"])
     assert slots == {
         "triad": [{
@@ -85,8 +97,8 @@ def test_ouroboros_settings_are_direct_single_model_and_private(tmp_path: Path, 
     assert settings["OUROBOROS_EFFORT_TASK"] == "medium"
     assert settings["OUROBOROS_EFFORT_REVIEW"] == "high"
     assert settings["OUROBOROS_EFFORT_SCOPE_REVIEW"] == "high"
-    assert settings["TOTAL_BUDGET"] == 4.5
-    assert settings["OUROBOROS_PER_TASK_COST_USD"] == 4.5
+    assert settings["TOTAL_BUDGET"] == 50.0
+    assert settings["OUROBOROS_PER_TASK_COST_USD"] == 50.0
     assert stat.S_IMODE(settings_path.stat().st_mode) == 0o600
 
     adapter.scrub_run(tmp_path)  # type: ignore[attr-defined]
@@ -103,7 +115,7 @@ def test_ouroboros_command_preserves_native_runtime_and_real_exit(model: str):
     assert "OUROBOROS_SETTINGS_PATH=/home/agent/Ouroboros/data/settings.json" in command
     assert "--memory-mode empty" in command
     assert "--timeout 3450" in command
-    assert "--disable-tools delegate_start,delegate_wait,delegate_cancel,delegate_answer,claude_code_edit,schedule_subagent,plan_task,switch_model,toggle_evolution,toggle_consciousness" in command
+    assert "--disable-tools delegate_start,delegate_wait,delegate_cancel,delegate_answer,claude_code_edit,schedule_subagent,plan_task,switch_model,toggle_evolution,toggle_consciousness,web_search,vlm_query,analyze_screenshot" in command
     assert "--disable-tools advisory_review" not in command
     assert "load_settings" in command
     assert "apply_settings_to_env" in command
@@ -129,6 +141,27 @@ def test_ouroboros_command_preserves_native_runtime_and_real_exit(model: str):
     resolved = adapter.resolved_contract(spec)  # type: ignore[attr-defined]
     assert resolved["task_review_mode"] == "auto"
     assert resolved["review_enforcement"] == "advisory"
+    assert resolved["provider_routing"] == {
+        "allow_fallbacks": False,
+        "only": ["openai" if model.startswith("openai/") else "moonshotai"],
+        "require_parameters": True,
+    }
+    assert resolved["websearch_backend"] == "ddgs"
+    assert adapter.disabled_tools() == [  # type: ignore[attr-defined]
+        "delegate_start",
+        "delegate_wait",
+        "delegate_cancel",
+        "delegate_answer",
+        "claude_code_edit",
+        "schedule_subagent",
+        "plan_task",
+        "switch_model",
+        "toggle_evolution",
+        "toggle_consciousness",
+        "web_search",
+        "vlm_query",
+        "analyze_screenshot",
+    ]
     assert resolved["task_acceptance_slots"] == [
         {"model": model, "route": "api_chat", "effort": "high"}
     ]

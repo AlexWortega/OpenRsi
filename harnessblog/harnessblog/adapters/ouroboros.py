@@ -90,7 +90,7 @@ class OuroborosAdapter(JsonAdapter):
             "topology": {
                 "max_workers": 10,
                 "max_active_subagents_per_root": 6,
-                "max_subagent_depth": 2,
+                "max_subagent_depth": 0,
                 "model_max_concurrency": 3,
                 "allow_mutative_subagents": True,
             },
@@ -297,6 +297,7 @@ Path("/home/agent/ouroboros-resolved-config.json").write_text(
             "OUROBOROS_SCOPE_REVIEW_ROUTES": "api_chat",
             "OUROBOROS_REVIEW_SESSION_ROUTE": "off",
             "OUROBOROS_SUBAGENT_HARNESS": "off",
+            "OUROBOROS_MAX_SUBAGENT_DEPTH": 0,
             "OUROBOROS_WEBSEARCH_MODEL": model,
             "OUROBOROS_REVIEW_ENFORCEMENT": "advisory",
             "OUROBOROS_TASK_REVIEW_MODE": "auto",
@@ -441,7 +442,7 @@ Path("/home/agent/ouroboros-resolved-config.json").write_text(
             "'{health:{version:.health.version},state:{sha:.state.sha,branch:.state.branch,supervisor_ready:.state.supervisor_ready,workers_total:.state.workers_total,workers_alive:.state.workers_alive},source:{sha:$sha,tree:$tree,describe:$describe},resolved:$resolved[0]}' "
             "\"$status_file\" > /home/agent/ouroboros-applied-attestation.json; "
             f"ouroboros run --jsonl --timeout 3450 --workspace /workspace "
-            "--memory-mode empty --disable-tools delegate_start,delegate_wait,delegate_cancel,delegate_answer,claude_code_edit,switch_model,toggle_evolution,toggle_consciousness "
+            "--memory-mode empty --disable-tools delegate_start,delegate_wait,delegate_cancel,delegate_answer,claude_code_edit,schedule_subagent,plan_task,switch_model,toggle_evolution,toggle_consciousness "
             "--task-metadata-json '{\"budget_profile\":{\"improvement_policy\":\"fixed\",\"cost_hard_stop_pct\":0,\"max_improvement_passes\":1}}' "
             "--result-json-out /home/agent/ouroboros-task-result.json "
             "--prompt-file /home/agent/ouroboros-prompt.md; run_rc=$?; "

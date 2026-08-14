@@ -9,20 +9,22 @@ the published RTX A6000 results.
 - Two tasks: `three-body` and `heat-2d`.
 - Two OpenRouter models: `openai/gpt-5.6-sol` and `moonshotai/kimi-k3`.
 - Five preregistered replicates per task/model: 20 scored cells.
-- USD 4.50 per cell, USD 90 nominal total, USD 500 owner ceiling.
+- USD 50 per cell, USD 1,000 nominal campaign ceiling.
 - One cell is dispatched per invocation so its raw evidence can be inspected
   before another cell starts.
 - Ouroboros is built from the exact branch snapshot recorded in the Dockerfile
   and manifest. The image attests its commit, tree, describe string, and version.
 
 Each cell pins main, heavy, light, vision, consciousness, deep-review,
-web-search, task-acceptance, plan-review, triad, scope-review, and native
-subagent routes to the arm model. Cross-model fallback, hosted delegate routes,
+web-search, task-acceptance, triad, scope-review, and native child routes to the
+arm model. Cross-model fallback, hosted delegate routes,
 Claude/Cursor/Claudexor credentials, and model switching are absent. The task
 review mode is `auto`, enforcement is `advisory`, the reviewer panel has one
 same-arm `api_chat` slot, context is `max`, runtime is `advanced`, and safety
-LLM calls are off. Native subagent topology retains the pinned Ouroboros
-defaults: workers 10, active children 6, depth 2, per-model call concurrency 3.
+LLM calls are off. The benchmark is strict single-root: subagent depth is zero,
+and both `schedule_subagent` and the optional pre-implementation `plan_task`
+tool are disabled. The cross-task worker pool remains 10 and per-model call
+concurrency remains 3. Post-delivery task acceptance remains enabled.
 
 The direct OpenRouter credential lives only in the owner-only per-run settings
 file while Ouroboros runs. It is scrubbed afterward and exact-key persistence is
@@ -71,9 +73,9 @@ python3 -m harnessblog.cli run \
   --harness ouroboros \
   --replicates 5 \
   --gpu "$GPU_UUID" \
-  --budget-usd 500 \
-  --reserve-usd 50 \
-  --per-run-budget-usd 4.5 \
+  --budget-usd 1000 \
+  --reserve-usd 0 \
+  --per-run-budget-usd 50 \
   --timeout 3900 \
   --max-new-runs 1 \
   --dry-run
@@ -97,9 +99,9 @@ python3 -m harnessblog.cli run \
   --harness ouroboros \
   --replicates 5 \
   --gpu "$GPU_UUID" \
-  --budget-usd 500 \
-  --reserve-usd 50 \
-  --per-run-budget-usd 4.5 \
+  --budget-usd 1000 \
+  --reserve-usd 0 \
+  --per-run-budget-usd 50 \
   --timeout 3900 \
   --max-new-runs 1
 
@@ -115,7 +117,7 @@ is never overwritten or selectively retried.
 ## Reporting limitations
 
 The tasks and prior results were public before this rerun and network access is
-retained, so every root/subagent tool trajectory must be audited for benchmark
-or result lookup. Timing is diagnostic on the shared H200 host. This is an
+retained, so every root tool trajectory must be audited for benchmark or result
+lookup. Timing is diagnostic on the shared H200 host. This is an
 experimental personal harness rather than an official leaderboard benchmark;
 scores need full config, hardware, evaluator, trace, and denominator disclosure.

@@ -81,6 +81,7 @@ def test_ouroboros_settings_are_direct_single_model_and_private(tmp_path: Path, 
     assert settings["OUROBOROS_SCOPE_REVIEW_ROUTES"] == "api_chat"
     assert settings["OUROBOROS_REVIEW_SESSION_ROUTE"] == "off"
     assert settings["OUROBOROS_SUBAGENT_HARNESS"] == "off"
+    assert settings["OUROBOROS_MAX_SUBAGENT_DEPTH"] == 0
     assert settings["OUROBOROS_EFFORT_TASK"] == "medium"
     assert settings["OUROBOROS_EFFORT_REVIEW"] == "high"
     assert settings["OUROBOROS_EFFORT_SCOPE_REVIEW"] == "high"
@@ -102,7 +103,7 @@ def test_ouroboros_command_preserves_native_runtime_and_real_exit(model: str):
     assert "OUROBOROS_SETTINGS_PATH=/home/agent/Ouroboros/data/settings.json" in command
     assert "--memory-mode empty" in command
     assert "--timeout 3450" in command
-    assert "--disable-tools delegate_start,delegate_wait,delegate_cancel,delegate_answer,claude_code_edit,switch_model,toggle_evolution,toggle_consciousness" in command
+    assert "--disable-tools delegate_start,delegate_wait,delegate_cancel,delegate_answer,claude_code_edit,schedule_subagent,plan_task,switch_model,toggle_evolution,toggle_consciousness" in command
     assert "--disable-tools advisory_review" not in command
     assert "load_settings" in command
     assert "apply_settings_to_env" in command
@@ -125,10 +126,16 @@ def test_ouroboros_command_preserves_native_runtime_and_real_exit(model: str):
     assert 'exit \"$run_rc\"' in command
     assert "exit 0" not in command
     assert "cat /run/prompt.md > /home/agent/ouroboros-prompt.md" in command
-    assert adapter.resolved_contract(spec)["topology"] == {  # type: ignore[attr-defined]
+    resolved = adapter.resolved_contract(spec)  # type: ignore[attr-defined]
+    assert resolved["task_review_mode"] == "auto"
+    assert resolved["review_enforcement"] == "advisory"
+    assert resolved["task_acceptance_slots"] == [
+        {"model": model, "route": "api_chat", "effort": "high"}
+    ]
+    assert resolved["topology"] == {
         "max_workers": 10,
         "max_active_subagents_per_root": 6,
-        "max_subagent_depth": 2,
+        "max_subagent_depth": 0,
         "model_max_concurrency": 3,
         "allow_mutative_subagents": True,
     }

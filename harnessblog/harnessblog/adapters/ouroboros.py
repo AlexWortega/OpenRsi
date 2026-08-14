@@ -15,10 +15,10 @@ class OuroborosAdapter(JsonAdapter):
     name = "ouroboros"
 
     _OUROBOROS_VERSION = "6.101.1"
-    _OUROBOROS_SHA = "f184c2a89f632e68c87947b0e6e72b81224f0cd9"
-    _OUROBOROS_SHORT_SHA = "f184c2a8"
-    _OUROBOROS_TREE = "2871a2305f4300fea23f03f21045bae69b681a8f"
-    _OUROBOROS_DESCRIBE = "v6.100.0-33-gf184c2a8"
+    _OUROBOROS_SHA = "b5e216975e8c5653f4b24886e7dcc878399b8124"
+    _OUROBOROS_SHORT_SHA = "b5e21697"
+    _OUROBOROS_TREE = "0aad326e2b6f1595687b9d13296058acd2aab3a7"
+    _OUROBOROS_DESCRIBE = "v6.100.0-35-gb5e21697"
     _OPERATIONAL_REQUIREMENT = (
         "Operational requirement: Treat /workspace itself as the project root. "
         "Do not create a nested project directory. Every deliverable, including "

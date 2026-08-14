@@ -113,8 +113,8 @@ def test_ouroboros_command_preserves_native_runtime_and_real_exit(model: str):
     assert ".state.sha == $sha" not in command
     assert "ready_deadline=$(( $(date +%s) + 120 ))" in command
     assert "timeout --kill-after=1s \"${ready_remaining}s\" ouroboros status" in command
-    assert "f184c2a8" in command
-    assert "f184c2a89f632e68c87947b0e6e72b81224f0cd9" in command
+    assert "b5e21697" in command
+    assert "b5e216975e8c5653f4b24886e7dcc878399b8124" in command
     assert "OUROBOROS_REVIEW_ROUTES=api_chat" in command
     assert "OUROBOROS_SCOPE_REVIEW_ROUTES=api_chat" in command
     assert "OUROBOROS_REVIEW_SESSION_ROUTE=off" in command

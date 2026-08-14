@@ -25,7 +25,7 @@ fi
 
 docker build -f docker/ouroboros.Dockerfile \
   --build-arg VERSION=6.101.1 \
-  --build-arg OUROBOROS_SHA=f184c2a89f632e68c87947b0e6e72b81224f0cd9 \
-  --build-arg OUROBOROS_TREE=2871a2305f4300fea23f03f21045bae69b681a8f \
-  --build-arg OUROBOROS_DESCRIBE=v6.100.0-33-gf184c2a8 \
+  --build-arg OUROBOROS_SHA=b5e216975e8c5653f4b24886e7dcc878399b8124 \
+  --build-arg OUROBOROS_TREE=0aad326e2b6f1595687b9d13296058acd2aab3a7 \
+  --build-arg OUROBOROS_DESCRIBE=v6.100.0-35-gb5e21697 \
   -t harnessblog/ouroboros:6.101.1 .

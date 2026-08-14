@@ -1,4 +1,5 @@
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -183,6 +184,155 @@ def test_direct_task_usage_reads_exact_top_level_contract(tmp_path: Path):
     missing = _direct_task_usage(tmp_path, 4.5)
     assert missing["budget_exposure_usd"] == 4.5
     assert missing["cost_final"] is False
+
+    _write_task_result(tmp_path, final=True)
+    payload = json.loads((tmp_path / "home" / "ouroboros-task-result.json").read_text())
+    payload["cost_with_children_partial"] = True
+    (tmp_path / "home" / "ouroboros-task-result.json").write_text(json.dumps(payload))
+    partial = _direct_task_usage(tmp_path, 4.5)
+    assert partial["budget_exposure_usd"] == 4.5
+    assert partial["cost_final"] is False
+
+
+def test_direct_task_usage_prefers_post_task_durable_finality(tmp_path: Path):
+    task_id = "71f2ad1868e744fb"
+    _write_task_result(tmp_path, final=True)
+    cli_path = tmp_path / "home" / "ouroboros-task-result.json"
+    cli_payload = json.loads(cli_path.read_text(encoding="utf-8"))
+    cli_payload.update({
+        "task_id": task_id,
+        "cost_usd": 1.79,
+        "prompt_tokens": 499_359,
+        "completion_tokens": 10_573,
+        "cost_final": False,
+        "cost_with_children_partial": True,
+    })
+    cli_payload["cost_breakdown"].update({
+        "accounted_upper_bound_usd": 2.6849,
+        "cost_final": True,
+        "unknown_unmetered": 0,
+        "non_final_rows": 0,
+    })
+    cli_path.write_text(json.dumps(cli_payload), encoding="utf-8")
+
+    durable_path = (
+        tmp_path / "home" / "Ouroboros" / "data" / "task_results" / f"{task_id}.json"
+    )
+    durable_path.parent.mkdir(parents=True)
+    durable_payload = dict(cli_payload)
+    durable_payload.pop("cost_breakdown")
+    durable_payload.update({
+        "cost_usd": 1.862329,
+        "prompt_tokens": 504_648,
+        "completion_tokens": 11_867,
+        "cost_final": True,
+        "cost_with_children_partial": False,
+        "accounted_upper_bound_usd_with_children": 2.6849,
+        "unknown_unmetered": 0,
+        "non_final_rows": 0,
+        "root_phase_checkpoint": {"post_task_synthesis": "completed"},
+    })
+    durable_path.write_text(json.dumps(durable_payload), encoding="utf-8")
+
+    usage = _direct_task_usage(tmp_path, 4.5)
+    assert usage["root_cost_usd"] == 1.862329
+    assert usage["cost_usd"] == 2.6849
+    assert usage["budget_exposure_usd"] == 2.6849
+    assert usage["prompt_tokens"] == 504_648
+    assert usage["completion_tokens"] == 11_867
+    assert usage["cost_final"] is True
+    assert usage["cost_accounting_status"] == "final"
+
+
+def test_direct_task_usage_rejects_incomplete_durable_finality(tmp_path: Path):
+    base = tmp_path / "base"
+    task_id = "task.finality-1"
+    _write_task_result(base, final=True)
+    cli_path = base / "home" / "ouroboros-task-result.json"
+    cli_payload = json.loads(cli_path.read_text(encoding="utf-8"))
+    cli_payload["task_id"] = task_id
+    cli_path.write_text(json.dumps(cli_payload), encoding="utf-8")
+    durable_payload = dict(cli_payload)
+    durable_payload.pop("cost_breakdown")
+    durable_payload.update({
+        "cost_final": True,
+        "cost_with_children_partial": False,
+        "accounted_upper_bound_usd_with_children": 1.25,
+        "unknown_unmetered": 0,
+        "non_final_rows": 0,
+        "root_phase_checkpoint": {"post_task_synthesis": "completed"},
+    })
+
+    mutations = {
+        "missing-total": lambda value: value.pop("accounted_upper_bound_usd_with_children"),
+        "malformed-total": lambda value: value.__setitem__(
+            "accounted_upper_bound_usd_with_children", "unknown"
+        ),
+        "partial": lambda value: value.__setitem__("cost_with_children_partial", True),
+        "unknown": lambda value: value.__setitem__("unknown_unmetered", 1),
+        "non-final-row": lambda value: value.__setitem__("non_final_rows", 1),
+        "unfinished-checkpoint": lambda value: value.__setitem__(
+            "root_phase_checkpoint", {"post_task_synthesis": "pending"}
+        ),
+        "mismatched-total": lambda value: value.__setitem__(
+            "accounted_upper_bound_usd_with_children", 1.5
+        ),
+    }
+    for name, mutate in mutations.items():
+        run_dir = tmp_path / name
+        shutil.copytree(base, run_dir)
+        candidate = dict(durable_payload)
+        candidate["root_phase_checkpoint"] = dict(durable_payload["root_phase_checkpoint"])
+        mutate(candidate)
+        durable_path = (
+            run_dir / "home" / "Ouroboros" / "data" / "task_results" / f"{task_id}.json"
+        )
+        durable_path.parent.mkdir(parents=True)
+        durable_path.write_text(json.dumps(candidate), encoding="utf-8")
+
+        usage = _direct_task_usage(run_dir, 4.5)
+        assert usage["cost_final"] is False, name
+        assert usage["budget_exposure_usd"] == 4.5, name
+        assert usage["cost_accounting_status"] in {
+            "invalid_durable_finality",
+            "mismatched_final_cost_views",
+        }, name
+
+
+def test_direct_task_usage_does_not_follow_durable_symlink(tmp_path: Path):
+    task_id = "task.symlink-1"
+    _write_task_result(tmp_path, final=True)
+    cli_path = tmp_path / "home" / "ouroboros-task-result.json"
+    cli_payload = json.loads(cli_path.read_text(encoding="utf-8"))
+    cli_payload["task_id"] = task_id
+    cli_path.write_text(json.dumps(cli_payload), encoding="utf-8")
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"task_id": task_id, "cost_final": True}), encoding="utf-8")
+    durable_path = (
+        tmp_path / "home" / "Ouroboros" / "data" / "task_results" / f"{task_id}.json"
+    )
+    durable_path.parent.mkdir(parents=True)
+    durable_path.symlink_to(outside)
+
+    usage = _direct_task_usage(tmp_path, 4.5)
+    assert usage["cost_final"] is False
+    assert usage["budget_exposure_usd"] == 4.5
+    assert usage["cost_accounting_status"] == "invalid_durable_task_result"
+
+
+def test_direct_task_usage_uses_canonical_task_id_contract(tmp_path: Path):
+    _write_task_result(tmp_path, final=True)
+    path = tmp_path / "home" / "ouroboros-task-result.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["task_id"] = "valid.task-id_1"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert _direct_task_usage(tmp_path, 4.5)["cost_final"] is True
+
+    for invalid in ("_leading", "-leading", ".leading", " trailing", []):
+        payload["task_id"] = invalid
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        with pytest.raises(RuntimeError, match="invalid task id"):
+            _direct_task_usage(tmp_path, 4.5)
 
 
 def test_direct_model_audit_uses_physical_ledger_and_rejects_cross_arm(tmp_path: Path):

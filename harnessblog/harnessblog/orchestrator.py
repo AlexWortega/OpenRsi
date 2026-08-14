@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -41,6 +42,7 @@ _OUROBOROS_TREE = "2871a2305f4300fea23f03f21045bae69b681a8f"
 _OUROBOROS_DESCRIBE = "v6.100.0-33-gf184c2a8"
 _OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
 _OPENROUTER_CREDITS_URL = "https://openrouter.ai/api/v1/credits"
+_OUROBOROS_TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 
 def _finite_nonnegative(value: Any) -> float | None:
@@ -179,6 +181,56 @@ def _account_deltas(before: dict[str, Any], after: dict[str, Any]) -> dict[str, 
             float(after["account_total_usage_usd"]) - float(before["account_total_usage_usd"]), 9
         ),
     }
+
+
+def _read_regular_json_object(
+    path: Path,
+    *,
+    label: str,
+    max_bytes: int = 16 * 1024 * 1024,
+) -> dict[str, Any]:
+    """Read a bounded JSON authority without following candidate links."""
+    try:
+        before = path.lstat()
+        if path.resolve(strict=True) != path.absolute():
+            raise RuntimeError(f"{label} path traverses a symlink")
+    except OSError as exc:
+        raise RuntimeError(f"{label} is missing or unreadable") from exc
+    if not stat.S_ISREG(before.st_mode) or before.st_size > max_bytes:
+        raise RuntimeError(f"{label} must be a bounded regular file")
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise RuntimeError(f"{label} cannot be opened safely") from exc
+    try:
+        opened = os.fstat(fd)
+        if (
+            not stat.S_ISREG(opened.st_mode)
+            or opened.st_dev != before.st_dev
+            or opened.st_ino != before.st_ino
+        ):
+            raise RuntimeError(f"{label} changed while being opened")
+        payload = bytearray()
+        while len(payload) <= max_bytes:
+            chunk = os.read(fd, min(1024 * 1024, max_bytes + 1 - len(payload)))
+            if not chunk:
+                break
+            payload.extend(chunk)
+        if len(payload) > max_bytes:
+            raise RuntimeError(f"{label} exceeds the audit size limit")
+        after = os.fstat(fd)
+        if after.st_size != opened.st_size or after.st_mtime_ns != opened.st_mtime_ns:
+            raise RuntimeError(f"{label} changed while being read")
+    finally:
+        os.close(fd)
+    try:
+        decoded = json.loads(bytes(payload).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"{label} is not valid JSON") from exc
+    if not isinstance(decoded, dict):
+        raise RuntimeError(f"{label} is not a JSON object")
+    return decoded
 
 
 def _read_regular_jsonl(
@@ -490,8 +542,8 @@ def _scrub_persisted_secret(run_dir: Path, secret: str) -> dict[str, Any]:
 def _direct_task_usage(run_dir: Path, run_cap_usd: float) -> dict[str, Any]:
     path = run_dir / "home" / "ouroboros-task-result.json"
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(payload, dict):
+        cli_payload = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(cli_payload, dict):
             raise ValueError("task result is not an object")
     except (OSError, ValueError, json.JSONDecodeError):
         return {
@@ -512,6 +564,36 @@ def _direct_task_usage(run_dir: Path, run_cap_usd: float) -> dict[str, Any]:
             "task_outcome_axes": {},
             "task_cost_accounting_status": "",
         }
+    payload = cli_payload
+    durable_seen = False
+    durable_valid = False
+    raw_task_id = cli_payload.get("task_id")
+    task_id = ""
+    if raw_task_id is not None and raw_task_id != "":
+        if not isinstance(raw_task_id, str) or _OUROBOROS_TASK_ID_RE.fullmatch(raw_task_id) is None:
+            raise RuntimeError("Ouroboros task result has an invalid task id")
+        task_id = raw_task_id
+        durable_path = (
+            run_dir / "home" / "Ouroboros" / "data" / "task_results" / f"{task_id}.json"
+        )
+        try:
+            durable_path.lstat()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            durable_seen = True
+        else:
+            durable_seen = True
+            try:
+                durable_payload = _read_regular_json_object(
+                    durable_path,
+                    label="final durable Ouroboros task result",
+                )
+            except RuntimeError:
+                durable_payload = None
+            if durable_payload is not None and durable_payload.get("task_id") == task_id:
+                payload = durable_payload
+                durable_valid = True
     outcome_axes = payload.get("outcome_axes") if isinstance(payload.get("outcome_axes"), dict) else {}
     review = payload.get("review_status") if isinstance(payload.get("review_status"), dict) else {}
     if not review and isinstance(outcome_axes.get("review"), dict):
@@ -530,6 +612,12 @@ def _direct_task_usage(run_dir: Path, run_cap_usd: float) -> dict[str, Any]:
         "task_cost_accounting_status": str(payload.get("cost_accounting_status") or ""),
     }
     breakdown = payload.get("cost_breakdown")
+    if not isinstance(breakdown, dict):
+        # `ouroboros run --result-json-out` carries the physical-ledger
+        # breakdown, while the durable task result is refreshed after post-task
+        # synthesis and carries the final top-level totals.  Combine those two
+        # views only after binding them to the same task id above.
+        breakdown = cli_payload.get("cost_breakdown")
     root_cost = _finite_nonnegative(payload.get("cost_usd"))
     prompt_tokens = _nonnegative_int(payload.get("prompt_tokens"))
     completion_tokens = _nonnegative_int(payload.get("completion_tokens"))
@@ -568,11 +656,71 @@ def _direct_task_usage(run_dir: Path, run_cap_usd: float) -> dict[str, Any]:
             "cost_accounting_status": "invalid_cost_breakdown",
             **task_fields,
         }
+    if durable_seen and not durable_valid:
+        return {
+            "cost_usd": accounted,
+            "root_cost_usd": root_cost,
+            "budget_exposure_usd": run_cap_usd,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "cost_final": False,
+            "cost_accounting_status": "invalid_durable_task_result",
+            **task_fields,
+        }
+    if durable_valid:
+        durable_accounted = _finite_nonnegative(
+            payload.get("accounted_upper_bound_usd_with_children")
+        )
+        durable_unknown = payload.get("unknown_unmetered")
+        durable_non_final = payload.get("non_final_rows")
+        checkpoint = payload.get("root_phase_checkpoint")
+        durable_evidence_valid = (
+            durable_accounted is not None
+            and isinstance(durable_unknown, int)
+            and not isinstance(durable_unknown, bool)
+            and durable_unknown == 0
+            and durable_unknown == unknown
+            and isinstance(durable_non_final, int)
+            and not isinstance(durable_non_final, bool)
+            and durable_non_final == 0
+            and durable_non_final == non_final
+            and payload.get("cost_with_children_partial") is False
+            and payload.get("cost_final") is True
+            and isinstance(checkpoint, dict)
+            and checkpoint.get("post_task_synthesis") in {"completed", "degraded"}
+        )
+        if not durable_evidence_valid:
+            return {
+                "cost_usd": max(accounted, durable_accounted or 0.0),
+                "root_cost_usd": root_cost,
+                "budget_exposure_usd": run_cap_usd,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "cost_final": False,
+                "cost_accounting_status": "invalid_durable_finality",
+                **task_fields,
+            }
+        if not math.isclose(accounted, durable_accounted, rel_tol=0.0, abs_tol=1e-9):
+            return {
+                "cost_usd": max(accounted, durable_accounted),
+                "root_cost_usd": root_cost,
+                "budget_exposure_usd": run_cap_usd,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "cost_final": False,
+                "cost_accounting_status": "mismatched_final_cost_views",
+                **task_fields,
+            }
     final = (
         payload.get("cost_final") is True
         and breakdown.get("cost_final") is True
         and unknown == 0
         and non_final == 0
+        and (
+            payload.get("cost_with_children_partial") is False
+            if durable_valid
+            else payload.get("cost_with_children_partial") is not True
+        )
     )
     return {
         "cost_usd": accounted,

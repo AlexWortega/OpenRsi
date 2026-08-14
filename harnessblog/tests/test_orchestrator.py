@@ -66,6 +66,7 @@ def _campaign(root: Path, *, dry_run: bool = False) -> Campaign:
             replicates=5,
             budget_usd=100.0,
             reserve_usd=10.0,
+            per_run_budget_usd=orchestrator._CORRECTED_PER_RUN_BUDGET_USD,
             timeout_seconds=orchestrator._CORRECTED_AGENT_TIMEOUT_SECONDS,
         ),
         dry_run=dry_run,
@@ -682,6 +683,7 @@ def test_attempt_exception_is_reserved_and_resume_never_retries(tmp_path: Path, 
         replicates=5,
         budget_usd=100.0,
         reserve_usd=10.0,
+        per_run_budget_usd=orchestrator._CORRECTED_PER_RUN_BUDGET_USD,
         timeout_seconds=orchestrator._CORRECTED_AGENT_TIMEOUT_SECONDS,
     )
     spec = _spec()
@@ -746,6 +748,39 @@ def test_direct_campaign_requires_exact_rootless_docker_host(tmp_path: Path, mon
     monkeypatch.delenv("DOCKER_HOST", raising=False)
     with pytest.raises(RuntimeError, match="requires DOCKER_HOST"):
         _campaign(root).run()
+
+
+@pytest.mark.parametrize(
+    ("budget_usd", "per_run_budget_usd", "message"),
+    [
+        (1000.01, orchestrator._CORRECTED_PER_RUN_BUDGET_USD, "owner \\$1000 ceiling"),
+        (1000.0, 4.5, "owner-approved \\$50 cap"),
+    ],
+)
+def test_direct_campaign_requires_owner_approved_budget_contract(
+    tmp_path: Path,
+    monkeypatch,
+    budget_usd: float,
+    per_run_budget_usd: float,
+    message: str,
+):
+    root = _root(tmp_path)
+    spec = _spec()
+    monkeypatch.setattr(orchestrator, "build_specs", lambda *args: [spec])
+    campaign = Campaign(
+        root,
+        CampaignConfig(
+            campaign_id="corrected",
+            harness="ouroboros",
+            replicates=5,
+            budget_usd=budget_usd,
+            reserve_usd=0.0,
+            per_run_budget_usd=per_run_budget_usd,
+            timeout_seconds=orchestrator._CORRECTED_AGENT_TIMEOUT_SECONDS,
+        ),
+    )
+    with pytest.raises(RuntimeError, match=message):
+        campaign.run()
 
 
 def test_busy_selected_gpu_stops_before_dispatch_or_capability_result(tmp_path: Path, monkeypatch):

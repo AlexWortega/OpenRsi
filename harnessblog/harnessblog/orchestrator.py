@@ -30,8 +30,8 @@ from .security import redact_text
 from .tracehouse import TraceSink
 
 
-_OWNER_CAMPAIGN_CEILING_USD = 500.0
-_CORRECTED_PER_RUN_BUDGET_USD = 4.5
+_OWNER_CAMPAIGN_CEILING_USD = 1000.0
+_CORRECTED_PER_RUN_BUDGET_USD = 50.0
 _CORRECTED_AGENT_TIMEOUT_SECONDS = 3900
 _EVALUATOR_RUN_TIMEOUT_SECONDS = 900
 _CORRECTED_DOCKER_HOST = "unix:///run/user/1006/docker.sock"
@@ -823,9 +823,9 @@ class Campaign:
             raise RuntimeError("direct-key Ouroboros cells require an isolated Ouroboros-only campaign")
         if direct_ouro:
             if self.config.budget_usd > _OWNER_CAMPAIGN_CEILING_USD:
-                raise RuntimeError("corrected Ouroboros campaign exceeds the owner $500 ceiling")
+                raise RuntimeError("corrected Ouroboros campaign exceeds the owner $1000 ceiling")
             if not math.isclose(self.config.per_run_budget_usd, _CORRECTED_PER_RUN_BUDGET_USD):
-                raise RuntimeError("corrected Ouroboros cells must retain the nominal $4.50 cap")
+                raise RuntimeError("corrected Ouroboros cells require the owner-approved $50 cap")
             if self.config.timeout_seconds != _CORRECTED_AGENT_TIMEOUT_SECONDS:
                 raise RuntimeError(
                     "corrected Ouroboros cells require a 3900s outer container timeout "

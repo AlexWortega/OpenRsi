@@ -841,6 +841,50 @@ def test_max_new_runs_is_invocation_only_and_resume_advances(tmp_path: Path, mon
     assert "dispatch_stop" not in state
 
 
+def test_prepare_only_materializes_manifest_without_key_or_dispatch(
+    tmp_path: Path, monkeypatch
+):
+    root = _root(tmp_path)
+    spec = _spec()
+    campaign = _campaign(root)
+    monkeypatch.setattr(orchestrator, "build_specs", lambda *args: [spec])
+    monkeypatch.setattr(orchestrator, "_resolve_image_digest", lambda image: "sha256:image")
+    monkeypatch.setattr(
+        orchestrator,
+        "openrouter_account_snapshot",
+        lambda key: (_ for _ in ()).throw(AssertionError("provider metadata was queried")),
+    )
+    monkeypatch.setattr(
+        Campaign,
+        "_run_one",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("cell was dispatched")),
+    )
+    monkeypatch.setattr(
+        orchestrator,
+        "gpu_admission_snapshot",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("GPU was admitted")),
+    )
+    monkeypatch.setenv("DOCKER_HOST", orchestrator._CORRECTED_DOCKER_HOST)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_PROXY_URL", raising=False)
+    monkeypatch.delenv("RUN_PROXY_TOKEN", raising=False)
+
+    state = campaign.run(prepare_only=True)
+
+    assert state["results"] == {}
+    assert state["dispatch_stop"] == {
+        "reason": "prepare_only",
+        "next_run_id": spec.run_id,
+        "at": state["dispatch_stop"]["at"],
+    }
+    assert campaign.state_file.is_file()
+    assert (campaign.dir / "manifest.json").is_file()
+    reservation = json.loads(campaign.reservations_file.read_text())
+    assert reservation["reserved_usd"] == 0.0
+    assert reservation["current_run_id"] == ""
+    assert not campaign.paths.run(spec.campaign_id, spec.run_id).exists()
+
+
 def test_openrouter_headroom_stop_does_not_consume_cell(tmp_path: Path, monkeypatch):
     root = _root(tmp_path)
     spec = _spec()
@@ -1053,3 +1097,34 @@ def test_cli_forwards_invocation_only_max_new_runs_remotely(
     assert "--max-new-runs" in observed["args"]
     assert observed["args"][observed["args"].index("--max-new-runs") + 1] == "1"
     assert "max_new_runs" not in CampaignConfig.__dataclass_fields__
+
+
+def test_cli_forwards_prepare_only_remotely(tmp_path: Path, monkeypatch):
+    observed = {}
+
+    def fake_remote(root, host, args):
+        observed.update({"root": root, "host": host, "args": args})
+        return 17
+
+    monkeypatch.setattr(cli, "sync_and_run_remote", fake_remote)
+    argv = [
+        "--root", str(tmp_path), "run", "--campaign-id", "corrected",
+        "--harness", "ouroboros", "--host", "bench-host", "--prepare-only",
+    ]
+    assert cli.main(argv) == 17
+    assert observed["host"] == "bench-host"
+    assert "--prepare-only" in observed["args"]
+
+
+def test_cli_rejects_dry_run_prepare_only(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(
+        cli,
+        "sync_and_run_remote",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("remote run started")),
+    )
+    argv = [
+        "--root", str(tmp_path), "run", "--campaign-id", "corrected",
+        "--harness", "ouroboros", "--host", "bench-host", "--dry-run",
+        "--prepare-only",
+    ]
+    assert cli.main(argv) == 2

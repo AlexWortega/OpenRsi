@@ -33,6 +33,11 @@ def parser() -> argparse.ArgumentParser:
         default=0,
         help="dispatch at most this many new cells in this invocation (0 = unlimited)",
     )
+    run.add_argument(
+        "--prepare-only",
+        action="store_true",
+        help="materialize immutable campaign state and manifest without dispatching a cell",
+    )
     run.add_argument("--dry-run", action="store_true")
     run.add_argument("--host")
     run.add_argument("--harness", choices=("pi", "cline", "hermes", "claude", "codex", "ouroboros"))
@@ -74,6 +79,9 @@ def main(argv: list[str] | None = None) -> int:
     max_new_runs = int(getattr(args, "max_new_runs", 0) or 0)
     if max_new_runs < 0:
         print("--max-new-runs cannot be negative", file=sys.stderr)
+        return 2
+    if args.command == "run" and args.prepare_only and args.dry_run:
+        print("--prepare-only cannot be combined with --dry-run", file=sys.stderr)
         return 2
     if args.command == "resume":
         if args.host:
@@ -121,8 +129,12 @@ def main(argv: list[str] | None = None) -> int:
             if args.harness:
                 remote_args.extend(["--harness", args.harness])
             if args.dry_run: remote_args.append("--dry-run")
+            if args.prepare_only: remote_args.append("--prepare-only")
             return sync_and_run_remote(root, args.host, remote_args)
-    state = Campaign(root, cfg, dry_run=args.dry_run).run(max_new_runs=max_new_runs)
+    state = Campaign(root, cfg, dry_run=args.dry_run).run(
+        max_new_runs=max_new_runs,
+        prepare_only=bool(getattr(args, "prepare_only", False)),
+    )
     print(json.dumps(state, indent=2))
     return 0
 

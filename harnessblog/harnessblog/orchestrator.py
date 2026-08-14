@@ -813,7 +813,7 @@ class Campaign:
         if sink is not None:
             sink.finish(result)
 
-    def run(self, *, max_new_runs: int = 0) -> dict:
+    def run(self, *, max_new_runs: int = 0, prepare_only: bool = False) -> dict:
         if max_new_runs < 0:
             raise ValueError("max_new_runs cannot be negative")
         specs = build_specs(self.root, self.config)
@@ -850,12 +850,12 @@ class Campaign:
         prior_proxy = os.environ.get("OPENROUTER_PROXY_URL")
         prior_token = os.environ.get("RUN_PROXY_TOKEN")
         key = str(os.environ.get("OPENROUTER_API_KEY") or "").strip()
-        if direct_ouro and not self.dry_run:
+        if direct_ouro and not self.dry_run and not prepare_only:
             if prior_proxy or prior_token:
                 raise RuntimeError("corrected native OpenRouter cells refuse proxy/compatible transport state")
             if not key:
                 raise RuntimeError("OPENROUTER_API_KEY is required for direct Ouroboros cells")
-        elif not self.dry_run and not prior_proxy:
+        elif not self.dry_run and not prepare_only and not prior_proxy:
             if not key:
                 raise RuntimeError("OPENROUTER_API_KEY is required for paid runs")
             proxy = OpenRouterProxy(key, self.config.budget_usd)
@@ -915,6 +915,18 @@ class Campaign:
                 raise RuntimeError("campaign manifest drift; resume refuses changed provenance")
         else:
             atomic_json(manifest_path, manifest)
+        if prepare_only:
+            next_run_id = next(
+                (spec.run_id for spec in specs if spec.run_id not in self.state["results"]),
+                "",
+            )
+            self.state["dispatch_stop"] = {
+                "reason": "prepare_only",
+                "next_run_id": next_run_id,
+                "at": datetime.now(timezone.utc).isoformat(),
+            }
+            self._save()
+            return self.state
         try:
             new_runs = 0
             for spec in specs:

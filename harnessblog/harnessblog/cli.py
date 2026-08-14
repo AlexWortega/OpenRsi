@@ -28,6 +28,11 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--replicates", type=int, default=1)
     run.add_argument("--gpu", default="0")
     run.add_argument(
+        "--allow-shared-gpu",
+        action="store_true",
+        help="owner-authorized opt-in to dispatch on a selected GPU with foreign compute processes",
+    )
+    run.add_argument(
         "--max-new-runs",
         type=int,
         default=0,
@@ -113,6 +118,7 @@ def main(argv: list[str] | None = None) -> int:
             harness=args.harness,
             replicates=args.replicates,
             gpu=args.gpu,
+            allow_shared_gpu=args.allow_shared_gpu,
         )
         if args.host:
             remote_args = [
@@ -126,6 +132,8 @@ def main(argv: list[str] | None = None) -> int:
                 "--gpu", str(args.gpu),
                 "--max-new-runs", str(max_new_runs),
             ]
+            if args.allow_shared_gpu:
+                remote_args.append("--allow-shared-gpu")
             if args.harness:
                 remote_args.extend(["--harness", args.harness])
             if args.dry_run: remote_args.append("--dry-run")

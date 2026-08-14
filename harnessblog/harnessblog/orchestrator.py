@@ -891,6 +891,14 @@ class Campaign:
                 "file": str(run_relative / "prompt.md"),
                 "sha256": hashlib.sha256(effective_prompt.encode("utf-8")).hexdigest(),
             }
+            row["gpu_admission_policy"] = {
+                "allow_shared_gpu": bool(self.config.allow_shared_gpu),
+                "mode": (
+                    "owner_authorized_shared_gpu"
+                    if self.config.allow_shared_gpu
+                    else "exclusive_gpu_required"
+                ),
+            }
             if spec.harness == "ouroboros":
                 row["ouroboros_source"] = {
                     "version": _OUROBOROS_VERSION,
@@ -975,12 +983,32 @@ class Campaign:
                 before_requests = proxy.state.requests if proxy else 0
                 if proxy: proxy.begin_run(spec.budget_usd)
                 if direct_ouro and not self.dry_run:
-                    gpu_admission = gpu_admission_snapshot(spec.gpu)
+                    gpu_admission = dict(gpu_admission_snapshot(spec.gpu))
+                    foreign_processes = gpu_admission.get("compute_processes")
+                    owner_override_applied = bool(
+                        self.config.allow_shared_gpu
+                        and gpu_admission.get("allowed") is False
+                        and isinstance(foreign_processes, list)
+                        and foreign_processes
+                    )
+                    dispatch_allowed = bool(
+                        gpu_admission.get("allowed") is True or owner_override_applied
+                    )
+                    gpu_admission.update({
+                        "admission_policy": (
+                            "owner_authorized_shared_gpu"
+                            if self.config.allow_shared_gpu
+                            else "exclusive_gpu_required"
+                        ),
+                        "allow_shared_gpu": bool(self.config.allow_shared_gpu),
+                        "owner_override_applied": owner_override_applied,
+                        "dispatch_allowed": dispatch_allowed,
+                    })
                     atomic_json(
                         self.paths.run(spec.campaign_id, spec.run_id) / "gpu_admission.json",
                         gpu_admission,
                     )
-                    if not gpu_admission.get("allowed"):
+                    if not dispatch_allowed:
                         raise RuntimeError(
                             f"selected GPU {gpu_admission.get('gpu_uuid')} has active compute processes; "
                             "cell was not dispatched"

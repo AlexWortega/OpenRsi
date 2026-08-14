@@ -10,6 +10,8 @@ the published RTX A6000 results.
 - Two OpenRouter models: `openai/gpt-5.6-sol` and `moonshotai/kimi-k3`.
 - Five preregistered replicates per task/model: 20 scored cells.
 - USD 50 per cell, USD 1,000 nominal campaign ceiling.
+- The declared H200 cohort may opt into a selected shared GPU; foreign-process
+  evidence is retained and timing remains diagnostic.
 - One cell is dispatched per invocation so its raw evidence can be inspected
   before another cell starts.
 - Ouroboros is built from the exact branch snapshot recorded in the Dockerfile
@@ -73,6 +75,7 @@ python3 -m harnessblog.cli run \
   --harness ouroboros \
   --replicates 5 \
   --gpu "$GPU_UUID" \
+  --allow-shared-gpu \
   --budget-usd 1000 \
   --reserve-usd 0 \
   --per-run-budget-usd 50 \
@@ -99,6 +102,7 @@ python3 -m harnessblog.cli run \
   --harness ouroboros \
   --replicates 5 \
   --gpu "$GPU_UUID" \
+  --allow-shared-gpu \
   --budget-usd 1000 \
   --reserve-usd 0 \
   --per-run-budget-usd 50 \

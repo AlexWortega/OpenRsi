@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from harnessblog.config import CampaignConfig, build_specs
+from harnessblog.config import CampaignConfig, build_specs, config_json
 
 
 def test_default_matrix_remains_one_replicate_per_cell():
@@ -18,6 +18,12 @@ def test_corrected_ouroboros_cohort_has_twenty_runs_and_pinned_gpu():
     assert len(specs) == 20
     assert {s.harness for s in specs} == {"ouroboros"}
     assert {s.gpu for s in specs} == {"5"}
+
+
+def test_shared_gpu_is_explicit_and_persisted_in_config_json():
+    assert CampaignConfig("default").allow_shared_gpu is False
+    payload = config_json(CampaignConfig("shared", allow_shared_gpu=True))
+    assert '"allow_shared_gpu": true' in payload
 
 
 def test_corrected_order_is_replicate_major_and_alternates_model_first():

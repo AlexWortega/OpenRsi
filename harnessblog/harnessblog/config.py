@@ -31,6 +31,7 @@ class CampaignConfig:
     harness: str | None = None
     replicates: int = 1
     gpu: str = "0"
+    allow_shared_gpu: bool = False
 
 
 def load_prompt(root: Path, task: str) -> str:

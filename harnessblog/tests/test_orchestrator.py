@@ -826,7 +826,95 @@ def test_busy_selected_gpu_stops_before_dispatch_or_capability_result(tmp_path: 
     assert reservation["current_run_id"] == ""
     run_dir = campaign.paths.run(spec.campaign_id, spec.run_id)
     assert not (run_dir / "workspace").exists()
-    assert json.loads((run_dir / "gpu_admission.json").read_text())["allowed"] is False
+    admission = json.loads((run_dir / "gpu_admission.json").read_text())
+    assert admission["allowed"] is False
+    assert admission["dispatch_allowed"] is False
+    assert admission["owner_override_applied"] is False
+    assert admission["admission_policy"] == "exclusive_gpu_required"
+
+
+def test_owner_authorized_shared_gpu_preserves_evidence_and_dispatches(tmp_path: Path, monkeypatch):
+    root = _root(tmp_path)
+    config = CampaignConfig(
+        campaign_id="corrected",
+        harness="ouroboros",
+        replicates=5,
+        budget_usd=100.0,
+        reserve_usd=10.0,
+        per_run_budget_usd=orchestrator._CORRECTED_PER_RUN_BUDGET_USD,
+        timeout_seconds=orchestrator._CORRECTED_AGENT_TIMEOUT_SECONDS,
+        gpu="5",
+        allow_shared_gpu=True,
+    )
+    campaign = Campaign(root, config)
+    spec = _spec()
+    spec = RunSpec(**{**spec.to_dict(), "gpu": "5"})
+    monkeypatch.setattr(orchestrator, "build_specs", lambda *args: [spec])
+    monkeypatch.setattr(orchestrator, "_resolve_image_digest", lambda image: "sha256:image")
+    monkeypatch.setattr(
+        orchestrator,
+        "openrouter_account_snapshot",
+        lambda key: {
+            "effective_remaining_usd": 100.0,
+            "key_usage_usd": 1.0,
+            "account_total_usage_usd": 2.0,
+        },
+    )
+    foreign_processes = [
+        {"pid": 999, "process_name": "other", "used_memory_mib": 1024},
+    ]
+    monkeypatch.setattr(
+        orchestrator,
+        "gpu_admission_snapshot",
+        lambda selector: {
+            "gpu_selector": selector,
+            "gpu_uuid": "GPU-busy",
+            "compute_processes": foreign_processes,
+            "allowed": False,
+        },
+    )
+    dispatched = []
+
+    def fake_run_one(self, item, *, direct_key):
+        dispatched.append(item.run_id)
+        return RunResult(
+            item.run_id,
+            "finished",
+            0,
+            usage={
+                "cost_usd": 1.25,
+                "budget_exposure_usd": 1.25,
+                "prompt_tokens": 10,
+                "completion_tokens": 2,
+                "cost_final": True,
+                "task_result_status": "completed",
+            },
+        )
+
+    monkeypatch.setattr(Campaign, "_run_one", fake_run_one)
+    monkeypatch.setenv("DOCKER_HOST", orchestrator._CORRECTED_DOCKER_HOST)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-unit-test-secret")
+    monkeypatch.delenv("OPENROUTER_PROXY_URL", raising=False)
+    monkeypatch.delenv("RUN_PROXY_TOKEN", raising=False)
+
+    state = campaign.run(max_new_runs=1)
+
+    assert dispatched == [spec.run_id]
+    assert state["results"][spec.run_id]["status"] == "finished"
+    run_dir = campaign.paths.run(spec.campaign_id, spec.run_id)
+    admission = json.loads((run_dir / "gpu_admission.json").read_text())
+    assert admission["allowed"] is False
+    assert admission["compute_processes"] == foreign_processes
+    assert admission["dispatch_allowed"] is True
+    assert admission["owner_override_applied"] is True
+    assert admission["admission_policy"] == "owner_authorized_shared_gpu"
+    persisted = json.loads(campaign.config_file.read_text())
+    assert persisted["allow_shared_gpu"] is True
+    manifest = json.loads((campaign.dir / "manifest.json").read_text())
+    assert manifest[0]["gpu_admission_policy"] == {
+        "allow_shared_gpu": True,
+        "mode": "owner_authorized_shared_gpu",
+    }
 
 
 def test_ouroboros_pin_parity_across_build_runtime_and_manifest(tmp_path: Path, monkeypatch):
@@ -1149,6 +1237,47 @@ def test_cli_forwards_prepare_only_remotely(tmp_path: Path, monkeypatch):
     assert cli.main(argv) == 17
     assert observed["host"] == "bench-host"
     assert "--prepare-only" in observed["args"]
+
+
+def test_cli_forwards_shared_gpu_opt_in_remotely(tmp_path: Path, monkeypatch):
+    observed = {}
+
+    def fake_remote(root, host, args):
+        observed.update({"root": root, "host": host, "args": args})
+        return 17
+
+    monkeypatch.setattr(cli, "sync_and_run_remote", fake_remote)
+    argv = [
+        "--root", str(tmp_path), "run", "--campaign-id", "corrected",
+        "--harness", "ouroboros", "--host", "bench-host", "--allow-shared-gpu",
+    ]
+    assert cli.main(argv) == 17
+    assert "--allow-shared-gpu" in observed["args"]
+
+
+def test_cli_resume_restores_persisted_shared_gpu_policy(tmp_path: Path, monkeypatch):
+    campaign_dir = tmp_path / ".harnessblog" / "campaigns" / "corrected"
+    campaign_dir.mkdir(parents=True)
+    (campaign_dir / "state.json").write_text("{}", encoding="utf-8")
+    (campaign_dir / "campaign_config.json").write_text(
+        json.dumps({"campaign_id": "corrected", "allow_shared_gpu": True}),
+        encoding="utf-8",
+    )
+    observed = {}
+
+    class RecordingCampaign:
+        def __init__(self, root, config, dry_run=False):
+            observed.update({"root": root, "config": config, "dry_run": dry_run})
+
+        def run(self, **kwargs):
+            observed["run_kwargs"] = kwargs
+            return {"campaign_id": "corrected"}
+
+    monkeypatch.setattr(cli, "Campaign", RecordingCampaign)
+
+    assert cli.main(["--root", str(tmp_path), "resume", "corrected", "--dry-run"]) == 0
+    assert observed["config"].allow_shared_gpu is True
+    assert observed["dry_run"] is True
 
 
 def test_cli_rejects_dry_run_prepare_only(tmp_path: Path, monkeypatch):

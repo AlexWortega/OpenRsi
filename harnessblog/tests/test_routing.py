@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from harnessblog.adapters import adapter_for
-from harnessblog.docker import docker_command
+from harnessblog.docker import docker_command, unique_container_name
 from harnessblog.models import RunSpec
 
 
@@ -46,3 +46,22 @@ def test_codex_overrides_image_provider_url(monkeypatch):
     monkeypatch.setenv("OPENROUTER_PROXY_URL", "http://host.docker.internal:8765")
     command = adapter_for("codex").command(spec("codex"))[-1]
     assert 'model_providers.openrouter.base_url="http://host.docker.internal:8765/v1"' in command
+
+
+def test_ouroboros_bypasses_compatible_proxy_and_uses_bridge(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_PROXY_URL", "http://127.0.0.1:8765")
+    monkeypatch.setenv("RUN_PROXY_TOKEN", "must-not-enter-ouro")
+    item = spec("ouroboros")
+    command = docker_command(item, tmp_path, adapter_for("ouroboros").command(item))
+    joined = " ".join(command)
+    assert "must-not-enter-ouro" not in joined
+    assert "http://127.0.0.1:8765" not in joined
+    assert command[command.index("--network") + 1] == "bridge"
+
+
+def test_container_names_are_deterministic_preregisterable_and_owner_prefixed():
+    item = spec("ouroboros")
+    first = unique_container_name(item, "evaluator-1")
+    assert first == unique_container_name(item, "evaluator-1")
+    assert first.startswith("razzh-harnessblog-evaluator-1-")
+    assert first != unique_container_name(item, "evaluator-2")

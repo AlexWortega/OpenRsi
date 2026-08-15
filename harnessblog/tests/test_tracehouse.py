@@ -1,5 +1,3 @@
-import json
-
 from harnessblog.models import RunResult, RunSpec, TraceEvent
 from harnessblog.tracehouse import TraceSink
 
@@ -13,4 +11,3 @@ def test_spool_is_redacted(tmp_path):
     text = (tmp_path / "trace.jsonl").read_text()
     assert "abcdefghijklmnopqrstuvwxyz" not in text
     assert "[REDACTED]" in text
-
